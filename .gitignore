@@ -1,0 +1,41 @@
+# Résultats de tests
+results/
+*.log
+*.pcap
+*.cap
+
+# Fichiers temporaires
+/tmp/
+*.tmp
+*.swp
+*.swo
+*~
+
+# Fichiers Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Environnements virtuels
+venv/
+ENV/
+env/
+
+# Fichiers de configuration locale
+*.local
+.env
+
+# Fichiers système
+.DS_Store
+Thumbs.db
+
+# Fichiers d'éditeur
+.vscode/
+.idea/
+*.sublime-*
+
+# Fichiers de sauvegarde
+*.bak
+*.backup

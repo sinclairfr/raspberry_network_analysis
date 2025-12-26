@@ -1,0 +1,15 @@
+[Unit]
+Description=Custom Network Exporter for Prometheus
+After=network.target
+
+[Service]
+Type=simple
+User=prometheus
+Group=prometheus
+WorkingDirectory=/home/medo/network-tests
+ExecStart=/usr/bin/python3 /home/medo/network-tests/network_exporter.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,400 @@
+#!/bin/bash
+# run_all_tests.sh - Script maître pour orchestrer tous les tests réseau
+
+set -euo pipefail
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+# Configuration par défaut
+VLAN_TARGET="192.168.10.1"
+VPN_INTERFACE=""
+IPERF_SERVER=""
+DURATION=10
+SCAN_NETWORK=""
+RESULTS_DIR="results"
+RUN_MODE="interactive"
+
+# Flags pour les tests à exécuter
+RUN_SYSTEM_INFO=true
+RUN_INTER_VLAN=true
+RUN_VPN=false
+RUN_COMPARE_IFACES=true
+RUN_BANDWIDTH=true
+RUN_SCAN=false
+RUN_FIREWALL=true
+RUN_LATENCY_MONITOR=false
+RUN_LOAD_SIM=false
+RUN_DIAGNOSE=false
+
+usage() {
+    cat << EOF
+Usage: $0 [OPTIONS]
+
+Script maître pour orchestrer tous les tests réseau
+
+Options de configuration:
+  -t TARGET         Cible pour tests inter-VLAN (défaut: 192.168.10.1)
+  -v VPN_IF         Interface VPN pour tests VPN
+  -s IPERF_SERVER   Serveur iperf3 pour tests de bande passante
+  -n NETWORK        Réseau à scanner (ex: 192.168.1.0/24)
+  -d DURATION       Durée des tests en secondes (défaut: 10)
+  -o DIR            Répertoire de sortie (défaut: results)
+
+Mode d'exécution:
+  -m MODE           Mode: interactive (défaut), full, quick, custom
+                    - interactive: Demande quels tests exécuter
+                    - full: Tous les tests (sauf monitoring continu)
+                    - quick: Tests rapides uniquement
+                    - custom: Utiliser les flags --only-*
+
+Sélection de tests (mode custom):
+  --only-sysinfo    Seulement collecte d'infos système
+  --only-vlan       Seulement tests inter-VLAN
+  --only-vpn        Seulement tests VPN
+  --only-ifaces     Seulement comparaison interfaces
+  --only-bandwidth  Seulement tests de bande passante
+  --only-scan       Seulement scan réseau
+  --only-firewall   Seulement tests firewall
+  --only-latency    Seulement monitoring latence
+  --only-load       Seulement simulation de charge
+  --only-diagnose   Seulement diagnostic de pertes
+
+Autres options:
+  -h                Afficher cette aide
+
+Exemples:
+  $0                                              # Mode interactif
+  $0 -m full -s 192.168.10.1 -t 192.168.10.1     # Tous les tests
+  $0 -m quick                                     # Tests rapides
+  $0 -m custom --only-bandwidth --only-vlan -s 192.168.10.1
+EOF
+    exit 1
+}
+
+# Parse arguments
+TEMP=$(getopt -o 't:v:s:n:d:o:m:h' --long 'only-sysinfo,only-vlan,only-vpn,only-ifaces,only-bandwidth,only-scan,only-firewall,only-latency,only-load,only-diagnose' -n 'run_all_tests.sh' -- "$@")
+if [ $? -ne 0 ]; then
+    usage
+fi
+
+eval set -- "$TEMP"
+unset TEMP
+
+CUSTOM_MODE=false
+
+while true; do
+    case "$1" in
+        -t) VLAN_TARGET="$2"; shift 2 ;;
+        -v) VPN_INTERFACE="$2"; RUN_VPN=true; shift 2 ;;
+        -s) IPERF_SERVER="$2"; shift 2 ;;
+        -n) SCAN_NETWORK="$2"; RUN_SCAN=true; shift 2 ;;
+        -d) DURATION="$2"; shift 2 ;;
+        -o) RESULTS_DIR="$2"; shift 2 ;;
+        -m) RUN_MODE="$2"; shift 2 ;;
+        --only-sysinfo)
+            CUSTOM_MODE=true
+            RUN_SYSTEM_INFO=true
+            RUN_INTER_VLAN=false RUN_VPN=false RUN_COMPARE_IFACES=false
+            RUN_BANDWIDTH=false RUN_SCAN=false RUN_FIREWALL=false
+            RUN_LATENCY_MONITOR=false RUN_LOAD_SIM=false RUN_DIAGNOSE=false
+            shift ;;
+        --only-vlan)
+            CUSTOM_MODE=true; RUN_INTER_VLAN=true
+            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
+            shift ;;
+        --only-vpn)
+            CUSTOM_MODE=true; RUN_VPN=true
+            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
+            shift ;;
+        --only-ifaces)
+            CUSTOM_MODE=true; RUN_COMPARE_IFACES=true
+            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
+            shift ;;
+        --only-bandwidth)
+            CUSTOM_MODE=true; RUN_BANDWIDTH=true
+            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
+            shift ;;
+        --only-scan)
+            CUSTOM_MODE=true; RUN_SCAN=true
+            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
+            shift ;;
+        --only-firewall)
+            CUSTOM_MODE=true; RUN_FIREWALL=true
+            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
+            shift ;;
+        --only-latency)
+            CUSTOM_MODE=true; RUN_LATENCY_MONITOR=true
+            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
+            shift ;;
+        --only-load)
+            CUSTOM_MODE=true; RUN_LOAD_SIM=true
+            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
+            shift ;;
+        --only-diagnose)
+            CUSTOM_MODE=true; RUN_DIAGNOSE=true
+            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
+            shift ;;
+        -h) usage ;;
+        --) shift; break ;;
+        *) echo "Erreur interne!"; exit 1 ;;
+    esac
+done
+
+# Appliquer le mode
+case "$RUN_MODE" in
+    full)
+        RUN_SYSTEM_INFO=true
+        RUN_INTER_VLAN=true
+        RUN_COMPARE_IFACES=true
+        RUN_BANDWIDTH=true
+        RUN_SCAN=true
+        RUN_FIREWALL=true
+        RUN_DIAGNOSE=true
+        RUN_VPN=true
+        # Monitoring et load sim sont exclus du mode full car ils sont longs/continus
+        ;;
+    quick)
+        RUN_SYSTEM_INFO=true
+        RUN_INTER_VLAN=true
+        RUN_BANDWIDTH=true
+        RUN_VPN=false
+        RUN_COMPARE_IFACES=false
+        RUN_SCAN=false
+        RUN_FIREWALL=false
+        RUN_LATENCY_MONITOR=false
+        RUN_LOAD_SIM=false
+        RUN_DIAGNOSE=false
+        ;;
+    custom)
+        # Les flags --only-* ont déjà configuré les tests
+        ;;
+    interactive)
+        # Mode interactif - on demandera plus tard
+        ;;
+    *)
+        echo -e "${RED}Mode inconnu: $RUN_MODE${NC}"
+        usage
+        ;;
+esac
+
+# Créer le répertoire principal de résultats
+TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+MASTER_RESULTS_DIR="${RESULTS_DIR}/${TIMESTAMP}_master_suite"
+mkdir -p "$MASTER_RESULTS_DIR"
+
+SUMMARY_FILE="${MASTER_RESULTS_DIR}/master_summary.txt"
+LOG_FILE="${MASTER_RESULTS_DIR}/master_log.txt"
+
+# Fonction de logging
+log_msg() {
+    local msg="$1"
+    echo -e "$msg" | tee -a "$LOG_FILE"
+}
+
+# Fonction pour exécuter un test
+run_test() {
+    local test_name="$1"
+    local test_cmd="$2"
+    local required="${3:-false}"
+
+    echo ""
+    log_msg "${CYAN}═══════════════════════════════════════════════════════${NC}"
+    log_msg "${CYAN}► Exécution: $test_name${NC}"
+    log_msg "${CYAN}═══════════════════════════════════════════════════════${NC}"
+    echo ""
+
+    local start_time=$(date +%s)
+
+    if eval "$test_cmd" >> "$LOG_FILE" 2>&1; then
+        local end_time=$(date +%s)
+        local duration=$((end_time - start_time))
+        log_msg "${GREEN}✓ $test_name terminé (${duration}s)${NC}"
+        echo "$test_name,SUCCESS,$duration" >> "${MASTER_RESULTS_DIR}/test_results.csv"
+        return 0
+    else
+        local end_time=$(date +%s)
+        local duration=$((end_time - start_time))
+        log_msg "${RED}✗ $test_name échoué${NC}"
+        echo "$test_name,FAILED,$duration" >> "${MASTER_RESULTS_DIR}/test_results.csv"
+
+        if [ "$required" = "true" ]; then
+            log_msg "${RED}Test requis échoué - arrêt${NC}"
+            exit 1
+        fi
+        return 1
+    fi
+}
+
+# Mode interactif
+if [ "$RUN_MODE" = "interactive" ]; then
+    echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+    echo -e "${BLUE}    Suite de Tests Réseau - Mode Interactif${NC}"
+    echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
+    echo ""
+    echo "Sélectionnez les tests à exécuter:"
+    echo ""
+
+    read -p "Collecte d'infos système? (Y/n) " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Nn]$ ]] && RUN_SYSTEM_INFO=false
+
+    read -p "Tests inter-VLAN? (Y/n) " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Nn]$ ]] && RUN_INTER_VLAN=false
+
+    read -p "Tests VPN? (y/N) " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Yy]$ ]] && RUN_VPN=true
+
+    read -p "Comparaison interfaces? (Y/n) " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Nn]$ ]] && RUN_COMPARE_IFACES=false
+
+    read -p "Tests de bande passante? (Y/n) " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Nn]$ ]] && RUN_BANDWIDTH=false
+
+    read -p "Scan réseau? (y/N) " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Yy]$ ]] && RUN_SCAN=true
+
+    read -p "Tests firewall? (Y/n) " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Nn]$ ]] && RUN_FIREWALL=false
+
+    read -p "Diagnostic de pertes? (y/N) " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Yy]$ ]] && RUN_DIAGNOSE=true
+
+    echo ""
+fi
+
+# Affichage du plan
+echo ""
+log_msg "${BLUE}═══════════════════════════════════════════════════════${NC}"
+log_msg "${BLUE}    Démarrage de la Suite de Tests Réseau${NC}"
+log_msg "${BLUE}═══════════════════════════════════════════════════════${NC}"
+echo ""
+log_msg "${GREEN}Configuration:${NC}"
+log_msg "  Répertoire de résultats: $MASTER_RESULTS_DIR"
+log_msg "  Cible VLAN:              $VLAN_TARGET"
+[ -n "$IPERF_SERVER" ] && log_msg "  Serveur iperf3:          $IPERF_SERVER"
+[ -n "$VPN_INTERFACE" ] && log_msg "  Interface VPN:           $VPN_INTERFACE"
+[ -n "$SCAN_NETWORK" ] && log_msg "  Réseau à scanner:        $SCAN_NETWORK"
+log_msg "  Durée des tests:         ${DURATION}s"
+echo ""
+log_msg "${YELLOW}Tests planifiés:${NC}"
+[ "$RUN_SYSTEM_INFO" = true ] && log_msg "  ✓ Collecte d'infos système"
+[ "$RUN_INTER_VLAN" = true ] && log_msg "  ✓ Tests inter-VLAN"
+[ "$RUN_VPN" = true ] && log_msg "  ✓ Tests VPN"
+[ "$RUN_COMPARE_IFACES" = true ] && log_msg "  ✓ Comparaison interfaces"
+[ "$RUN_BANDWIDTH" = true ] && log_msg "  ✓ Tests de bande passante"
+[ "$RUN_SCAN" = true ] && log_msg "  ✓ Scan réseau"
+[ "$RUN_FIREWALL" = true ] && log_msg "  ✓ Tests firewall"
+[ "$RUN_LATENCY_MONITOR" = true ] && log_msg "  ✓ Monitoring latence"
+[ "$RUN_LOAD_SIM" = true ] && log_msg "  ✓ Simulation de charge"
+[ "$RUN_DIAGNOSE" = true ] && log_msg "  ✓ Diagnostic de pertes"
+echo ""
+
+# Initialiser le CSV de résultats
+echo "test_name,status,duration_seconds" > "${MASTER_RESULTS_DIR}/test_results.csv"
+
+# Exécution des tests
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+START_TIME=$(date +%s)
+
+[ "$RUN_SYSTEM_INFO" = true ] && \
+    run_test "Collecte d'infos système" \
+    "$SCRIPT_DIR/gather_system_info.sh -o $MASTER_RESULTS_DIR"
+
+[ "$RUN_INTER_VLAN" = true ] && \
+    run_test "Tests inter-VLAN" \
+    "$SCRIPT_DIR/inter_vlan_test.sh -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR"
+
+[ "$RUN_VPN" = true ] && [ -n "$VPN_INTERFACE" ] && \
+    run_test "Tests VPN" \
+    "$SCRIPT_DIR/vpn_test.sh -i $VPN_INTERFACE -d $DURATION -o $MASTER_RESULTS_DIR"
+
+[ "$RUN_COMPARE_IFACES" = true ] && \
+    run_test "Comparaison interfaces" \
+    "$SCRIPT_DIR/compare_interfaces.sh -o $MASTER_RESULTS_DIR"
+
+[ "$RUN_BANDWIDTH" = true ] && [ -n "$IPERF_SERVER" ] && \
+    run_test "Tests de bande passante" \
+    "$SCRIPT_DIR/bandwidth_test.sh -t $IPERF_SERVER -d $DURATION -P 4 -o $MASTER_RESULTS_DIR"
+
+[ "$RUN_SCAN" = true ] && [ -n "$SCAN_NETWORK" ] && \
+    run_test "Scan réseau" \
+    "$SCRIPT_DIR/scan_lan.sh -n $SCAN_NETWORK -o $MASTER_RESULTS_DIR"
+
+[ "$RUN_FIREWALL" = true ] && \
+    run_test "Tests firewall" \
+    "$SCRIPT_DIR/test_firewall.sh -o $MASTER_RESULTS_DIR"
+
+[ "$RUN_DIAGNOSE" = true ] && \
+    run_test "Diagnostic de pertes" \
+    "$SCRIPT_DIR/diagnose_loss.sh -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR"
+
+END_TIME=$(date +%s)
+TOTAL_DURATION=$((END_TIME - START_TIME))
+
+# Générer le résumé
+{
+    echo "═══════════════════════════════════════════════════════"
+    echo "Résumé de la Suite de Tests Réseau"
+    echo "═══════════════════════════════════════════════════════"
+    echo ""
+    echo "Date de début:    $(date -d @$START_TIME '+%Y-%m-%d %H:%M:%S')"
+    echo "Date de fin:      $(date -d @$END_TIME '+%Y-%m-%d %H:%M:%S')"
+    echo "Durée totale:     ${TOTAL_DURATION}s ($((TOTAL_DURATION / 60))min $((TOTAL_DURATION % 60))s)"
+    echo ""
+    echo "Résultats des tests:"
+    echo ""
+
+    while IFS=, read -r test_name status duration; do
+        if [ "$test_name" != "test_name" ]; then
+            if [ "$status" = "SUCCESS" ]; then
+                echo "  ✓ $test_name - ${duration}s"
+            else
+                echo "  ✗ $test_name - ${duration}s"
+            fi
+        fi
+    done < "${MASTER_RESULTS_DIR}/test_results.csv"
+
+    echo ""
+    echo "Statistiques:"
+    local total_tests=$(tail -n +2 "${MASTER_RESULTS_DIR}/test_results.csv" | wc -l)
+    local success_tests=$(grep ",SUCCESS," "${MASTER_RESULTS_DIR}/test_results.csv" | wc -l)
+    local failed_tests=$(grep ",FAILED," "${MASTER_RESULTS_DIR}/test_results.csv" | wc -l)
+
+    echo "  Total de tests:   $total_tests"
+    echo "  Succès:           $success_tests"
+    echo "  Échecs:           $failed_tests"
+    echo "  Taux de réussite: $((success_tests * 100 / total_tests))%"
+
+    echo ""
+    echo "Tous les résultats sauvegardés dans:"
+    echo "  $MASTER_RESULTS_DIR"
+    echo ""
+    echo "Fichiers générés:"
+    ls -lh "$MASTER_RESULTS_DIR" | tail -n +2 | awk '{print "  " $9 " (" $5 ")"}'
+
+} | tee "$SUMMARY_FILE"
+
+echo ""
+log_msg "${GREEN}═══════════════════════════════════════════════════════${NC}"
+log_msg "${GREEN}✓ Suite de tests terminée${NC}"
+log_msg "${GREEN}═══════════════════════════════════════════════════════${NC}"
+echo ""
+
+# Monitoring latence en dernier (si demandé) car c'est continu
+if [ "$RUN_LATENCY_MONITOR" = true ]; then
+    echo ""
+    log_msg "${YELLOW}Lancement du monitoring de latence (Ctrl+C pour arrêter)...${NC}"
+    exec "$SCRIPT_DIR/latency_monitor.sh" -o "$MASTER_RESULTS_DIR"
+fi
