@@ -1,7 +1,7 @@
 #!/bin/bash
 # run_all_tests.sh - Script maître pour orchestrer tous les tests réseau
 
-set -euo pipefail
+set -uo pipefail
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -18,6 +18,7 @@ DURATION=10
 SCAN_NETWORK=""
 RESULTS_DIR="results"
 RUN_MODE="interactive"
+VERBOSE=false
 
 # Flags pour les tests à exécuter
 RUN_SYSTEM_INFO=true
@@ -32,6 +33,7 @@ RUN_LOAD_SIM=false
 RUN_DIAGNOSE=false
 
 usage() {
+    local exit_code="${1:-1}"
     cat << EOF
 Usage: $0 [OPTIONS]
 
@@ -65,19 +67,21 @@ Sélection de tests (mode custom):
   --only-diagnose   Seulement diagnostic de pertes
 
 Autres options:
+  --verbose         Afficher les détails des tests dans le terminal et le log
   -h                Afficher cette aide
 
 Exemples:
   $0                                              # Mode interactif
+  $0 --verbose                                    # Mode interactif avec détails en direct
   $0 -m full -s 192.168.10.1 -t 192.168.10.1     # Tous les tests
   $0 -m quick                                     # Tests rapides
   $0 -m custom --only-bandwidth --only-vlan -s 192.168.10.1
 EOF
-    exit 1
+    exit "$exit_code"
 }
 
 # Parse arguments
-TEMP=$(getopt -o 't:v:s:n:d:o:m:h' --long 'only-sysinfo,only-vlan,only-vpn,only-ifaces,only-bandwidth,only-scan,only-firewall,only-latency,only-load,only-diagnose' -n 'run_all_tests.sh' -- "$@")
+TEMP=$(getopt -o 't:v:s:n:d:o:m:h' --long 'only-sysinfo,only-vlan,only-vpn,only-ifaces,only-bandwidth,only-scan,only-firewall,only-latency,only-load,only-diagnose,verbose' -n 'run_all_tests.sh' -- "$@")
 if [ $? -ne 0 ]; then
     usage
 fi
@@ -86,6 +90,18 @@ eval set -- "$TEMP"
 unset TEMP
 
 CUSTOM_MODE=false
+reset_test_selection() {
+    RUN_SYSTEM_INFO=false
+    RUN_INTER_VLAN=false
+    RUN_VPN=false
+    RUN_COMPARE_IFACES=false
+    RUN_BANDWIDTH=false
+    RUN_SCAN=false
+    RUN_FIREWALL=false
+    RUN_LATENCY_MONITOR=false
+    RUN_LOAD_SIM=false
+    RUN_DIAGNOSE=false
+}
 
 while true; do
     case "$1" in
@@ -96,50 +112,49 @@ while true; do
         -d) DURATION="$2"; shift 2 ;;
         -o) RESULTS_DIR="$2"; shift 2 ;;
         -m) RUN_MODE="$2"; shift 2 ;;
+        --verbose) VERBOSE=true; shift ;;
         --only-sysinfo)
             CUSTOM_MODE=true
+            reset_test_selection
             RUN_SYSTEM_INFO=true
-            RUN_INTER_VLAN=false RUN_VPN=false RUN_COMPARE_IFACES=false
-            RUN_BANDWIDTH=false RUN_SCAN=false RUN_FIREWALL=false
-            RUN_LATENCY_MONITOR=false RUN_LOAD_SIM=false RUN_DIAGNOSE=false
             shift ;;
         --only-vlan)
+            [ "$CUSTOM_MODE" = false ] && reset_test_selection
             CUSTOM_MODE=true; RUN_INTER_VLAN=true
-            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
             shift ;;
         --only-vpn)
+            [ "$CUSTOM_MODE" = false ] && reset_test_selection
             CUSTOM_MODE=true; RUN_VPN=true
-            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
             shift ;;
         --only-ifaces)
+            [ "$CUSTOM_MODE" = false ] && reset_test_selection
             CUSTOM_MODE=true; RUN_COMPARE_IFACES=true
-            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
             shift ;;
         --only-bandwidth)
+            [ "$CUSTOM_MODE" = false ] && reset_test_selection
             CUSTOM_MODE=true; RUN_BANDWIDTH=true
-            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
             shift ;;
         --only-scan)
+            [ "$CUSTOM_MODE" = false ] && reset_test_selection
             CUSTOM_MODE=true; RUN_SCAN=true
-            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
             shift ;;
         --only-firewall)
+            [ "$CUSTOM_MODE" = false ] && reset_test_selection
             CUSTOM_MODE=true; RUN_FIREWALL=true
-            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
             shift ;;
         --only-latency)
+            [ "$CUSTOM_MODE" = false ] && reset_test_selection
             CUSTOM_MODE=true; RUN_LATENCY_MONITOR=true
-            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
             shift ;;
         --only-load)
+            [ "$CUSTOM_MODE" = false ] && reset_test_selection
             CUSTOM_MODE=true; RUN_LOAD_SIM=true
-            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
             shift ;;
         --only-diagnose)
+            [ "$CUSTOM_MODE" = false ] && reset_test_selection
             CUSTOM_MODE=true; RUN_DIAGNOSE=true
-            [ "$RUN_SYSTEM_INFO" = false ] && RUN_SYSTEM_INFO=false
             shift ;;
-        -h) usage ;;
+        -h) usage 0 ;;
         --) shift; break ;;
         *) echo "Erreur interne!"; exit 1 ;;
     esac
@@ -201,6 +216,7 @@ run_test() {
     local test_name="$1"
     local test_cmd="$2"
     local required="${3:-false}"
+    local expected_duration="${4:-$DURATION}"
 
     echo ""
     log_msg "${CYAN}═══════════════════════════════════════════════════════${NC}"
@@ -209,8 +225,40 @@ run_test() {
     echo ""
 
     local start_time=$(date +%s)
+    local spinner='|/-\\'
+    local i=0
+    local status=0
 
-    if eval "$test_cmd" >> "$LOG_FILE" 2>&1; then
+    if [ "$VERBOSE" = true ]; then
+        echo -e "${YELLOW}Mode verbose: sortie détaillée affichée ci-dessous et sauvegardée dans:${NC} $LOG_FILE"
+        if eval "$test_cmd" 2>&1 | tee -a "$LOG_FILE"; then
+            status=0
+        else
+            status=${PIPESTATUS[0]}
+        fi
+    else
+        echo -e "${YELLOW}Ce test peut prendre jusqu'à environ ${expected_duration}s. Les détails sont écrits dans:${NC} $LOG_FILE"
+        eval "$test_cmd" >> "$LOG_FILE" 2>&1 &
+        local test_pid=$!
+
+        while kill -0 "$test_pid" 2>/dev/null; do
+            local now=$(date +%s)
+            local elapsed=$((now - start_time))
+            local spin_char="${spinner:i++%${#spinner}:1}"
+            printf "\r%s %s en cours... %ss écoulées / ~%ss prévues" "$spin_char" "$test_name" "$elapsed" "$expected_duration"
+            sleep 1
+        done
+
+        if wait "$test_pid"; then
+            status=0
+        else
+            status=$?
+        fi
+
+        printf "\r%*s\r" 100 ""
+    fi
+
+    if [ "$status" -eq 0 ]; then
         local end_time=$(date +%s)
         local duration=$((end_time - start_time))
         log_msg "${GREEN}✓ $test_name terminé (${duration}s)${NC}"
@@ -310,35 +358,35 @@ START_TIME=$(date +%s)
 
 [ "$RUN_SYSTEM_INFO" = true ] && \
     run_test "Collecte d'infos système" \
-    "$SCRIPT_DIR/gather_system_info.sh -o $MASTER_RESULTS_DIR"
+    "$SCRIPT_DIR/gather_system_info.sh -o $MASTER_RESULTS_DIR" false 5
 
 [ "$RUN_INTER_VLAN" = true ] && \
     run_test "Tests inter-VLAN" \
-    "$SCRIPT_DIR/inter_vlan_test.sh -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR"
+    "$SCRIPT_DIR/inter_vlan_test.sh -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR" false "$((DURATION * 3 + 25))"
 
 [ "$RUN_VPN" = true ] && [ -n "$VPN_INTERFACE" ] && \
     run_test "Tests VPN" \
-    "$SCRIPT_DIR/vpn_test.sh -i $VPN_INTERFACE -d $DURATION -o $MASTER_RESULTS_DIR"
+    "$SCRIPT_DIR/vpn_test.sh -t $VLAN_TARGET -s $DURATION -d $MASTER_RESULTS_DIR" false "$((DURATION * 3 + 55))"
 
 [ "$RUN_COMPARE_IFACES" = true ] && \
     run_test "Comparaison interfaces" \
-    "$SCRIPT_DIR/compare_interfaces.sh -o $MASTER_RESULTS_DIR"
+    "$SCRIPT_DIR/compare_interfaces.sh -o $MASTER_RESULTS_DIR" false 10
 
 [ "$RUN_BANDWIDTH" = true ] && [ -n "$IPERF_SERVER" ] && \
     run_test "Tests de bande passante" \
-    "$SCRIPT_DIR/bandwidth_test.sh -t $IPERF_SERVER -d $DURATION -P 4 -o $MASTER_RESULTS_DIR"
+    "$SCRIPT_DIR/bandwidth_test.sh -t $IPERF_SERVER -d $DURATION -P 4 -o $MASTER_RESULTS_DIR" false "$((DURATION + 15))"
 
 [ "$RUN_SCAN" = true ] && [ -n "$SCAN_NETWORK" ] && \
     run_test "Scan réseau" \
-    "$SCRIPT_DIR/scan_lan.sh -n $SCAN_NETWORK -o $MASTER_RESULTS_DIR"
+    "$SCRIPT_DIR/scan_lan.sh -n $SCAN_NETWORK -o $MASTER_RESULTS_DIR" false 60
 
 [ "$RUN_FIREWALL" = true ] && \
     run_test "Tests firewall" \
-    "$SCRIPT_DIR/test_firewall.sh -o $MASTER_RESULTS_DIR"
+    "$SCRIPT_DIR/test_firewall.sh -o $MASTER_RESULTS_DIR" false 30
 
 [ "$RUN_DIAGNOSE" = true ] && \
     run_test "Diagnostic de pertes" \
-    "$SCRIPT_DIR/diagnose_loss.sh -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR"
+    "$SCRIPT_DIR/diagnose_loss.sh -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR" false "$((DURATION * 2 + 30))"
 
 END_TIME=$(date +%s)
 TOTAL_DURATION=$((END_TIME - START_TIME))
@@ -368,9 +416,9 @@ TOTAL_DURATION=$((END_TIME - START_TIME))
 
     echo ""
     echo "Statistiques:"
-    local total_tests=$(tail -n +2 "${MASTER_RESULTS_DIR}/test_results.csv" | wc -l)
-    local success_tests=$(grep ",SUCCESS," "${MASTER_RESULTS_DIR}/test_results.csv" | wc -l)
-    local failed_tests=$(grep ",FAILED," "${MASTER_RESULTS_DIR}/test_results.csv" | wc -l)
+    total_tests=$(tail -n +2 "${MASTER_RESULTS_DIR}/test_results.csv" | wc -l)
+    success_tests=$(grep ",SUCCESS," "${MASTER_RESULTS_DIR}/test_results.csv" | wc -l)
+    failed_tests=$(grep ",FAILED," "${MASTER_RESULTS_DIR}/test_results.csv" | wc -l)
 
     echo "  Total de tests:   $total_tests"
     echo "  Succès:           $success_tests"

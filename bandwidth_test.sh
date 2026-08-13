@@ -22,6 +22,7 @@ PROTOCOL="tcp"
 BANDWIDTH="0"  # 0 = unlimited for TCP, required for UDP
 
 usage() {
+    local exit_code="${1:-1}"
     cat << EOF
 Usage: $0 -t TARGET [OPTIONS]
 
@@ -46,7 +47,7 @@ Exemples:
   $0 -t 192.168.10.1 -u -b 100          # Test UDP à 100 Mbps
   $0 -t 192.168.10.1 -r                 # Test en mode reverse
 EOF
-    exit 1
+    exit "$exit_code"
 }
 
 # Parse arguments
@@ -60,7 +61,7 @@ while getopts "t:d:p:P:rub:o:h" opt; do
         u) PROTOCOL="udp" ;;
         b) BANDWIDTH="$OPTARG" ;;
         o) RESULTS_DIR="$OPTARG" ;;
-        h) usage ;;
+        h) usage 0 ;;
         *) usage ;;
     esac
 done

@@ -9,16 +9,16 @@ mkdir -p "$OUTDIR"
 
 usage(){
   cat <<EOF
-Usage: $0 [-t target] [-s seconds] [-d outdir]
+Usage: $0 [-t target] [-s seconds] [-o outdir]
 Capture tcpdump et résumés tshark + mtr
 EOF
 }
 
-while getopts ":t:s:d:h" o; do
+while getopts ":t:s:o:d:h" o; do
   case "${o}" in
     t) TARGET=${OPTARG} ;;
     s) DURATION=${OPTARG} ;;
-    d) OUTDIR=${OPTARG} ;;
+    o|d) OUTDIR=${OPTARG} ;;
     h) usage; exit 0 ;;
     *) usage; exit 1 ;;
   esac
@@ -29,7 +29,11 @@ echo "Diagnosing potential loss to $TARGET -> $OUTDIR"
 
 CAPFILE="$OUTDIR/capture.pcap"
 if command -v tcpdump >/dev/null 2>&1; then
-  sudo timeout "$DURATION" tcpdump -i any "$PKT_FILTER" -w "$CAPFILE" || true
+  if sudo -n true 2>/dev/null; then
+    sudo timeout "$DURATION" tcpdump -i any "$PKT_FILTER" -w "$CAPFILE" || true
+  else
+    echo "sudo non interactif indisponible, capture tcpdump ignorée" > "$OUTDIR/diagnose.txt"
+  fi
 else
   echo "tcpdump missing, skipping capture" > "$OUTDIR/diagnose.txt"
 fi
@@ -41,11 +45,11 @@ if command -v tshark >/dev/null 2>&1 && [ -f "$CAPFILE" ]; then
 fi
 
 if command -v mtr >/dev/null 2>&1; then
-  mtr -r -c 200 "$TARGET" > "$OUTDIR/mtr.txt" || true
+  timeout "$((DURATION + 10))" mtr -r -c "$DURATION" "$TARGET" > "$OUTDIR/mtr.txt" || true
 fi
 
 if command -v iperf3 >/dev/null 2>&1; then
-  iperf3 -c "$TARGET" -t 10 > "$OUTDIR/iperf_test.txt" 2>&1 || true
+  timeout 20 iperf3 -c "$TARGET" -t 10 > "$OUTDIR/iperf_test.txt" 2>&1 || true
 fi
 
 echo "Fini. Voir $OUTDIR"

@@ -10,17 +10,18 @@ mkdir -p "$OUTDIR"
 
 usage(){
   cat <<EOF
-Usage: $0 [-t target] [-i iface1,iface2] [-T iperf_time]
+Usage: $0 [-t target] [-i iface1,iface2] [-T iperf_time] [-o outdir]
 Example: $0 -t 10.0.0.2 -i eth0,eth1
 Note: iperf3 server must écouter la target
 EOF
 }
 
-while getopts ":t:i:T:h" o; do
+while getopts ":t:i:T:o:h" o; do
   case "${o}" in
     t) TARGET=${OPTARG} ;;
     i) IFS=',' read -r -a IFACES <<< "${OPTARG}" ;;
     T) IPERF_TIME=${OPTARG} ;;
+    o) OUTDIR=${OPTARG} ;;
     h) usage; exit 0 ;;
     *) usage; exit 1 ;;
   esac

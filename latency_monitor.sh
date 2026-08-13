@@ -22,6 +22,7 @@ LOG_FILE=""
 ALERT_FILE=""
 
 usage() {
+    local exit_code="${1:-1}"
     cat << EOF
 Usage: $0 [OPTIONS]
 
@@ -42,7 +43,7 @@ Exemples:
   $0 -t 192.168.10.1,192.168.20.1      # Surveiller 2 cibles spécifiques
   $0 -i 1 -w 30 -c 80 -d 300           # Test 5 min, intervalle 1s, seuils personnalisés
 EOF
-    exit 1
+    exit "$exit_code"
 }
 
 # Parse arguments
@@ -55,7 +56,7 @@ while getopts "t:i:w:c:j:d:o:h" opt; do
         j) THRESHOLD_JITTER="$OPTARG" ;;
         d) DURATION="$OPTARG" ;;
         o) RESULTS_DIR="$OPTARG" ;;
-        h) usage ;;
+        h) usage 0 ;;
         *) usage ;;
     esac
 done

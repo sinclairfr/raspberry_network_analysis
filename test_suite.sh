@@ -29,18 +29,18 @@ test_check() {
     if eval "$cmd" > /dev/null 2>&1; then
         if [ "$expected_result" -eq 0 ]; then
             echo -e "${GREEN}✓ PASS${NC}"
-            ((PASS++))
+            ((PASS+=1))
         else
             echo -e "${RED}✗ FAIL (attendu: erreur)${NC}"
-            ((FAIL++))
+            ((FAIL+=1))
         fi
     else
         if [ "$expected_result" -ne 0 ]; then
             echo -e "${GREEN}✓ PASS (erreur attendue)${NC}"
-            ((PASS++))
+            ((PASS+=1))
         else
             echo -e "${RED}✗ FAIL${NC}"
-            ((FAIL++))
+            ((FAIL+=1))
         fi
     fi
 }
@@ -55,7 +55,7 @@ test_warn() {
         echo -e "${GREEN}✓ OK${NC}"
     else
         echo -e "${YELLOW}⚠ WARNING${NC}"
-        ((WARN++))
+        ((WARN+=1))
     fi
 }
 
@@ -109,7 +109,7 @@ for script in *.sh *.py; do
         echo -e "  ✓ $script est exécutable"
     else
         echo -e "  ${YELLOW}⚠ $script n'est pas exécutable${NC}"
-        ((WARN++))
+        ((WARN+=1))
     fi
 done
 
