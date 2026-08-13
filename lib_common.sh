@@ -165,6 +165,17 @@ run_task() {
     return "$status"
 }
 
+# Options iperf3 supplémentaires en mode verbose :
+#   --verbose : détails iperf3 (infos hôte, CPU, récap par flux)
+#   -i 1      : rapport d'intervalle chaque seconde (progression en direct)
+# S'utilise NON quoté pour être découpé en arguments :
+#   iperf3 -c "$T" -t "$D" $(iperf_verbose_opts)
+iperf_verbose_opts() {
+    if [ "$VERBOSE" = true ]; then
+        printf -- '--verbose -i 1'
+    fi
+}
+
 # Petit résumé de fin d'un script individuel
 task_footer() {
     local outdir="$1"

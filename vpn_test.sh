@@ -71,7 +71,7 @@ ok "Découverte MTU terminée"
 if command -v iperf3 >/dev/null 2>&1; then
   printf '# iperf3 (%ss)\n' "$IPERF_TIME" > "$OUTDIR/iperf3.txt"
   run_task "iperf3 ($IPERF_TIME s)" "$((IPERF_TIME + 10))" "$OUTDIR/iperf3.txt" \
-    timeout "$((IPERF_TIME + 10))" iperf3 -c "$TARGET" -t "$IPERF_TIME" \
+    timeout "$((IPERF_TIME + 10))" iperf3 -c "$TARGET" -t "$IPERF_TIME" $(iperf_verbose_opts) \
     || warn "iperf3 a échoué ou expiré (voir iperf3.txt)"
 else
   warn "iperf3 non installé — étape ignorée"

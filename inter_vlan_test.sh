@@ -67,7 +67,7 @@ fi
 if command -v iperf3 >/dev/null 2>&1; then
   printf '# iperf3 (%ss, %s flux)\n' "$IPERF_TIME" "$PARALLELS" > "$OUTDIR/iperf3_client.txt"
   run_task "iperf3 ($IPERF_TIME s, $PARALLELS flux)" "$((IPERF_TIME + 10))" "$OUTDIR/iperf3_client.txt" \
-    timeout "$((IPERF_TIME + 10))" iperf3 -c "$TARGET" -P "$PARALLELS" -t "$IPERF_TIME" \
+    timeout "$((IPERF_TIME + 10))" iperf3 -c "$TARGET" -P "$PARALLELS" -t "$IPERF_TIME" $(iperf_verbose_opts) \
     || warn "iperf3 a échoué, expiré, ou serveur absent (voir iperf3_client.txt)"
 else
   warn "iperf3 non installé — étape ignorée"
