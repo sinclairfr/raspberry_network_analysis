@@ -93,6 +93,15 @@ test_check "latency_monitor.sh -h" "./latency_monitor.sh -h"
 test_check "run_all_tests.sh -h" "./run_all_tests.sh -h"
 
 echo ""
+echo -e "${BLUE}5b. Vérification convivialité (lib + verbose)${NC}"
+test_check "lib_common.sh présente" "[ -f lib_common.sh ]"
+test_check "lib_common.sh se source" "bash -c 'source ./lib_common.sh && type run_task progress_bar >/dev/null'"
+test_check "run_all_tests -v documenté" "./run_all_tests.sh -h 2>&1 | grep -q -- '--verbose'"
+for s in inter_vlan_test vpn_test compare_interfaces diagnose_loss gather_system_info test_firewall scan_lan simulate_load bandwidth_test; do
+    test_check "$s.sh gère le verbose" "grep -q 'VERBOSE=true' $s.sh && grep -q 'lib_common.sh' $s.sh"
+done
+
+echo ""
 echo -e "${BLUE}6. Test exécution scripts${NC}"
 test_check "gather_system_info.sh" "./gather_system_info.sh -o /tmp/test_$(date +%s)"
 test_check "latency_monitor.sh (3s)" "timeout 5 ./latency_monitor.sh -t 8.8.8.8 -i 1 -d 3 -o /tmp/test_$(date +%s)"

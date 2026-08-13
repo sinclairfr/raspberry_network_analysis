@@ -121,12 +121,14 @@ Tests de connectivité inter-VLAN avec ping, mtr et iperf3.
 Tests spécifiques pour tunnels VPN.
 
 ```bash
-./vpn_test.sh -i tun0 -d 60 -o results/
+./vpn_test.sh -t 10.8.0.1 -s 60 -o results/ -v
 ```
 
 **Options:**
-- `-i INTERFACE`: Interface VPN (ex: tun0, wg0)
-- `-d DURATION`: Durée en secondes
+- `-t TARGET`: Adresse cible à travers le tunnel
+- `-s DURATION`: Durée de référence (ping + iperf3)
+- `-o DIR`: Répertoire de sortie
+- `-v`: Mode verbose (sortie détaillée en direct)
 
 **Tests:**
 - MTU discovery
@@ -189,13 +191,15 @@ Tests de bande passante complets avec iperf3.
 Génère une charge réseau contrôlée pour les tests.
 
 ```bash
-./simulate_load.sh -t 192.168.10.1 -b 50M -d 60
+./simulate_load.sh -t 192.168.10.1 -P 20 -T 60 -n "loss 1%" -v
 ```
 
 **Options:**
 - `-t TARGET`: Cible
-- `-b BANDWIDTH`: Bande passante (ex: 50M, 1G)
-- `-d DURATION`: Durée
+- `-P PARALLELS`: Nombre de flux iperf3 parallèles
+- `-T TIME`: Durée en secondes
+- `-n NETEM`: Action tc/netem (ex: `"delay 50ms"`, `"loss 1%"`)
+- `-v`: Mode verbose
 
 **Utilise:**
 - iperf3 pour générer du trafic
@@ -312,6 +316,22 @@ Script maître pour orchestrer tous les tests en une seule commande.
 - `quick`: Tests rapides (sysinfo, vlan, bandwidth)
 - `custom`: Sélection manuelle avec flags `--only-*`
 
+**Options utiles:**
+- `-v`, `--verbose`: Affiche le détail de chaque test **en direct** dans le terminal (propagé à tous les sous-scripts)
+- `-V`, `--vpn-if IFACE`: Interface VPN à tester (ex: `tun0`, `wg0`)
+- `-t TARGET`, `-s SERVER`, `-n NETWORK`, `-d DURATION`, `-o DIR`
+
+```bash
+# Voir tout le détail en direct
+./run_all_tests.sh -m full -v -s 192.168.10.1 -t 192.168.10.1
+```
+
+> 💡 **Convivialité :** hors mode verbose, chaque test affiche une **barre de progression
+> avec minuteur et temps restant estimé** (ETA) — plus besoin de deviner combien de temps
+> attendre. En mode verbose (`-v`), la sortie brute de chaque outil (ping, mtr, iperf3…)
+> défile en direct. Les étapes longues (découverte MTU, scan de ports…) ont aussi une
+> barre de progression indiquant l'avancement.
+
 **Résultats:**
 - Répertoire horodaté avec tous les résultats
 - Fichier de résumé global
@@ -421,12 +441,13 @@ Le dashboard "Raspberry Pi Network Monitoring" inclut :
 ### Scénario 2: Audit Réseau Complet
 
 ```bash
-# Tous les tests y compris scan réseau
+# Tous les tests y compris scan réseau (avec détail en direct)
 ./run_all_tests.sh -m full \
     -t 192.168.10.1 \
     -s 192.168.10.1 \
     -n 192.168.1.0/24 \
-    -v tun0
+    -V tun0 \
+    -v
 ```
 
 ### Scénario 3: Monitoring Continu de Latence
@@ -538,7 +559,7 @@ done
 ./bandwidth_test.sh -t 8.8.8.8 -d 30 -o results/before_vpn
 
 # Après connexion VPN
-./vpn_test.sh -i tun0 -d 30 -o results/with_vpn
+./vpn_test.sh -t 10.8.0.1 -s 30 -o results/with_vpn
 ./bandwidth_test.sh -t 8.8.8.8 -d 30 -o results/after_vpn
 ```
 

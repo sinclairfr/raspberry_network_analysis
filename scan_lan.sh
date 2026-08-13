@@ -1,120 +1,115 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Script de scan LAN depuis un point neutre
-# Détecte les hôtes actifs, ports ouverts et services
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib_common.sh
+source "$SCRIPT_DIR/lib_common.sh"
 
-OUTDIR="${1:-results/scan_$(date +%Y%m%d_%H%M%S)}"
-SUBNET="${2:-192.168.10.0/16}"
+# Scan LAN : hôtes actifs, ports ouverts, services, anomalies.
+SUBNET="192.168.10.0/24"
+OUTDIR="results/$(date +%Y%m%d_%H%M%S)_scan"
 
+usage(){
+  cat <<EOF
+Usage: $0 [-n subnet] [-o outdir] [-v]
+Découverte réseau et audit (ARP, ping sweep, scan de ports, anomalies).
+
+  -n SUBNET   Réseau à scanner en CIDR (défaut: $SUBNET)
+  -o OUTDIR   Répertoire de sortie
+  -v          Mode verbose (affiche les détails en direct)
+  -h          Aide
+
+⚠️  N'utilisez que sur vos propres réseaux autorisés.
+EOF
+}
+
+# Rétro-compatibilité : arguments positionnels (outdir puis subnet)
+if [ "${1:-}" ] && [ "${1:0:1}" != "-" ]; then
+  OUTDIR="$1"; shift
+  if [ "${1:-}" ] && [ "${1:0:1}" != "-" ]; then SUBNET="$1"; shift; fi
+fi
+
+while getopts ":n:o:vh" o; do
+  case "${o}" in
+    n) SUBNET=${OPTARG} ;;
+    o) OUTDIR=${OPTARG} ;;
+    v) VERBOSE=true ;;
+    h) usage; exit 0 ;;
+    *) usage; exit 1 ;;
+  esac
+done
 mkdir -p "$OUTDIR"
 
-echo "=== Scan LAN depuis point neutre ==="
-echo "Subnet: $SUBNET"
-echo "Résultats dans: $OUTDIR"
-echo
+show_v() { [ "$VERBOSE" = true ] && sed 's/^/    /' "$1"; return 0; }
 
-# Vérification des dépendances
-DEPS=(nmap arp-scan ping)
-for cmd in "${DEPS[@]}"; do
-    if ! command -v "$cmd" &>/dev/null; then
-        echo "⚠️  Manquant: $cmd (installation: sudo apt install $cmd)"
-    fi
+section "Scan LAN → $SUBNET"
+info "Sortie : $OUTDIR"
+echo ""
+
+# Dépendances
+for cmd in nmap arp-scan ping; do
+    command -v "$cmd" &>/dev/null || warn "Manquant : $cmd (sudo apt install $cmd)"
 done
 
-# 1. Découverte rapide des hôtes actifs avec ARP
+# 1. ARP (root)
 if command -v arp-scan &>/dev/null && [[ $EUID -eq 0 ]]; then
-    echo "1. Scan ARP du réseau local..."
-    arp-scan --interface=eth0 --localnet > "$OUTDIR/arp_scan.txt" 2>&1 || true
-    echo "   → $OUTDIR/arp_scan.txt"
+    run_task "Scan ARP local" 15 "$OUTDIR/arp_scan.txt" \
+      arp-scan --interface=eth0 --localnet || true
 fi
 
-# 2. Ping sweep pour découverte réseau
-echo "2. Ping sweep (découverte hôtes)..."
+# 2. Ping sweep
 if command -v nmap &>/dev/null; then
-    nmap -sn -T4 "$SUBNET" -oN "$OUTDIR/ping_sweep.txt" > /dev/null 2>&1 &
-    PING_PID=$!
-    echo "   → En cours (PID: $PING_PID)..."
-else
-    echo "   ⚠️  nmap non disponible, utilisez: sudo apt install nmap"
-fi
+    run_task "Ping sweep ($SUBNET)" 30 "$OUTDIR/ping_sweep.txt" \
+      nmap -sn -T4 "$SUBNET" || true
 
-# 3. Scan de ports des hôtes découverts
-echo "3. Scan de ports (top 1000)..."
-if command -v nmap &>/dev/null; then
-    # Attend que le ping sweep soit terminé
-    wait $PING_PID 2>/dev/null || true
-
-    # Extrait les IPs découvertes
-    HOSTS=$(grep -oP '\d+\.\d+\.\d+\.\d+' "$OUTDIR/ping_sweep.txt" 2>/dev/null | sort -u)
-
+    HOSTS=$(grep -oP '\d+\.\d+\.\d+\.\d+' "$OUTDIR/ping_sweep.txt" 2>/dev/null | sort -u || true)
     if [[ -n "$HOSTS" ]]; then
         echo "$HOSTS" > "$OUTDIR/discovered_hosts.txt"
-        echo "   Hôtes découverts: $(echo "$HOSTS" | wc -l)"
+        ok "Hôtes découverts : $(echo "$HOSTS" | wc -l)"
+        [ "$VERBOSE" = true ] && echo "$HOSTS" | sed 's/^/    /'
 
-        # Scan des ports sur les hôtes découverts
-        echo "   Scan des ports en cours..."
-        nmap -sV -T4 --top-ports 1000 -iL "$OUTDIR/discovered_hosts.txt" \
-            -oN "$OUTDIR/port_scan.txt" \
-            -oX "$OUTDIR/port_scan.xml" > /dev/null 2>&1 &
-        echo "   → En arrière-plan, résultats dans $OUTDIR/port_scan.txt"
+        # 3. Scan de ports
+        run_task "Scan de ports (top 1000)" 120 "$OUTDIR/port_scan.txt" \
+          nmap -sV -T4 --top-ports 1000 -iL "$OUTDIR/discovered_hosts.txt" -oX "$OUTDIR/port_scan.xml" \
+          || true
     else
-        echo "   ⚠️  Aucun hôte découvert"
+        warn "Aucun hôte découvert"
     fi
-fi
-
-# 4. Capture du trafic réseau pour analyse passive
-echo "4. Capture passive du trafic (30s)..."
-if command -v tcpdump &>/dev/null && [[ $EUID -eq 0 ]]; then
-    timeout 30 tcpdump -i any -c 1000 -w "$OUTDIR/traffic_sample.pcap" 2>&1 | head -5 &
-    echo "   → Capture en cours (30s)..."
 else
-    echo "   ⚠️  tcpdump nécessite root: sudo ./scan_lan.sh"
+    warn "nmap non disponible — découverte limitée"
 fi
 
-# 5. Tableau ARP local
-echo "5. Table ARP locale..."
-arp -a > "$OUTDIR/arp_table.txt" 2>&1
-ip neigh show > "$OUTDIR/ip_neigh.txt" 2>&1
-echo "   → $OUTDIR/arp_table.txt"
+# 4. Table ARP locale
+{
+    arp -a 2>&1 || true
+} > "$OUTDIR/arp_table.txt"
+ip neigh show > "$OUTDIR/ip_neigh.txt" 2>&1 || true
 
-# 6. Détection d'anomalies réseau
-echo "6. Détection d'anomalies..."
+# 5. Détection d'anomalies
 {
     echo "=== Recherche d'anomalies ==="
     echo
     echo "IPs avec plusieurs MACs (possible spoofing):"
-    arp -a | awk '{print $2, $4}' | sort | uniq -d || echo "  Aucune"
+    arp -a 2>/dev/null | awk '{print $2, $4}' | sort | uniq -d || echo "  Aucune"
     echo
     echo "Interfaces en mode promiscuous:"
     ip link show | grep -i promisc || echo "  Aucune"
-    echo
 } > "$OUTDIR/anomalies.txt"
+info "Anomalies :"
+show_v "$OUTDIR/anomalies.txt" || cat "$OUTDIR/anomalies.txt"
 
-cat "$OUTDIR/anomalies.txt"
-
-# 7. Génération d'un rapport sommaire
+# 6. Rapport
 {
     echo "=== Rapport de scan LAN ==="
     echo "Date: $(date)"
     echo "Subnet scanné: $SUBNET"
     echo
     echo "Hôtes découverts:"
-    if [[ -f "$OUTDIR/discovered_hosts.txt" ]]; then
-        cat "$OUTDIR/discovered_hosts.txt"
-    else
-        echo "  (scan en cours ou nmap non disponible)"
-    fi
+    [[ -f "$OUTDIR/discovered_hosts.txt" ]] && cat "$OUTDIR/discovered_hosts.txt" || echo "  (aucun / nmap absent)"
     echo
     echo "Fichiers générés:"
     ls -lh "$OUTDIR"
 } > "$OUTDIR/REPORT.txt"
 
-echo
-echo "✓ Scan terminé (certains scans peuvent être encore en cours)"
-echo "  Rapport: $OUTDIR/REPORT.txt"
-echo
-echo "Pour analyse approfondie:"
-echo "  - Ports ouverts: cat $OUTDIR/port_scan.txt"
-echo "  - Trafic capturé: wireshark $OUTDIR/traffic_sample.pcap"
-echo "  - Anomalies: cat $OUTDIR/anomalies.txt"
+ok "Scan terminé — rapport : $OUTDIR/REPORT.txt"
+task_footer "$OUTDIR"
