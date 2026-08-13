@@ -3,12 +3,9 @@
 
 set -uo pipefail
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-CYAN='\033[0;36m'
-NC='\033[0m'
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib_common.sh
+source "$SCRIPT_DIR/lib_common.sh"
 
 # Configuration par défaut
 VLAN_TARGET="192.168.10.1"
@@ -41,7 +38,7 @@ Script maître pour orchestrer tous les tests réseau
 
 Options de configuration:
   -t TARGET         Cible pour tests inter-VLAN (défaut: 192.168.10.1)
-  -v VPN_IF         Interface VPN pour tests VPN
+  -V VPN_IF         Interface VPN pour tests VPN (ex: tun0, wg0)
   -s IPERF_SERVER   Serveur iperf3 pour tests de bande passante
   -n NETWORK        Réseau à scanner (ex: 192.168.1.0/24)
   -d DURATION       Durée des tests en secondes (défaut: 10)
@@ -67,13 +64,13 @@ Sélection de tests (mode custom):
   --only-diagnose   Seulement diagnostic de pertes
 
 Autres options:
-  --verbose         Afficher les détails des tests dans le terminal et le log
+  -v, --verbose     Afficher les détails des tests en direct dans le terminal
   -h                Afficher cette aide
 
 Exemples:
   $0                                              # Mode interactif
-  $0 --verbose                                    # Mode interactif avec détails en direct
-  $0 -m full -s 192.168.10.1 -t 192.168.10.1     # Tous les tests
+  $0 -v                                           # Mode interactif avec détails en direct
+  $0 -m full -v -s 192.168.10.1 -t 192.168.10.1  # Tous les tests, verbose
   $0 -m quick                                     # Tests rapides
   $0 -m custom --only-bandwidth --only-vlan -s 192.168.10.1
 EOF
@@ -81,7 +78,7 @@ EOF
 }
 
 # Parse arguments
-TEMP=$(getopt -o 't:v:s:n:d:o:m:h' --long 'only-sysinfo,only-vlan,only-vpn,only-ifaces,only-bandwidth,only-scan,only-firewall,only-latency,only-load,only-diagnose,verbose' -n 'run_all_tests.sh' -- "$@")
+TEMP=$(getopt -o 't:V:s:n:d:o:m:vh' --long 'only-sysinfo,only-vlan,only-vpn,only-ifaces,only-bandwidth,only-scan,only-firewall,only-latency,only-load,only-diagnose,verbose,vpn-if:' -n 'run_all_tests.sh' -- "$@")
 if [ $? -ne 0 ]; then
     usage
 fi
@@ -106,13 +103,13 @@ reset_test_selection() {
 while true; do
     case "$1" in
         -t) VLAN_TARGET="$2"; shift 2 ;;
-        -v) VPN_INTERFACE="$2"; RUN_VPN=true; shift 2 ;;
+        -V|--vpn-if) VPN_INTERFACE="$2"; RUN_VPN=true; shift 2 ;;
         -s) IPERF_SERVER="$2"; shift 2 ;;
         -n) SCAN_NETWORK="$2"; RUN_SCAN=true; shift 2 ;;
         -d) DURATION="$2"; shift 2 ;;
         -o) RESULTS_DIR="$2"; shift 2 ;;
         -m) RUN_MODE="$2"; shift 2 ;;
-        --verbose) VERBOSE=true; shift ;;
+        -v|--verbose) VERBOSE=true; shift ;;
         --only-sysinfo)
             CUSTOM_MODE=true
             reset_test_selection
@@ -225,37 +222,29 @@ run_test() {
     echo ""
 
     local start_time=$(date +%s)
-    local spinner='|/-\\'
-    local i=0
     local status=0
 
     if [ "$VERBOSE" = true ]; then
-        echo -e "${YELLOW}Mode verbose: sortie détaillée affichée ci-dessous et sauvegardée dans:${NC} $LOG_FILE"
+        echo -e "${YELLOW}Mode verbose: sortie détaillée affichée en direct (aussi sauvegardée dans $LOG_FILE)${NC}"
+        echo ""
         if eval "$test_cmd" 2>&1 | tee -a "$LOG_FILE"; then
             status=0
         else
             status=${PIPESTATUS[0]}
         fi
     else
-        echo -e "${YELLOW}Ce test peut prendre jusqu'à environ ${expected_duration}s. Les détails sont écrits dans:${NC} $LOG_FILE"
+        echo -e "${YELLOW}Ce test peut prendre jusqu'à ~${expected_duration}s. Détails dans:${NC} $LOG_FILE"
         eval "$test_cmd" >> "$LOG_FILE" 2>&1 &
         local test_pid=$!
 
-        while kill -0 "$test_pid" 2>/dev/null; do
-            local now=$(date +%s)
-            local elapsed=$((now - start_time))
-            local spin_char="${spinner:i++%${#spinner}:1}"
-            printf "\r%s %s en cours... %ss écoulées / ~%ss prévues" "$spin_char" "$test_name" "$elapsed" "$expected_duration"
-            sleep 1
-        done
+        # Barre de progression + minuteur/ETA partagés (lib_common.sh)
+        _watch_pid "$test_pid" "$start_time" "$expected_duration" "$test_name"
 
         if wait "$test_pid"; then
             status=0
         else
             status=$?
         fi
-
-        printf "\r%*s\r" 100 ""
     fi
 
     if [ "$status" -eq 0 ]; then
@@ -353,40 +342,47 @@ echo ""
 echo "test_name,status,duration_seconds" > "${MASTER_RESULTS_DIR}/test_results.csv"
 
 # Exécution des tests
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 START_TIME=$(date +%s)
+
+# En mode verbose, on propage -v aux sous-scripts pour voir le détail en direct
+VFLAG=""
+[ "$VERBOSE" = true ] && VFLAG="-v"
 
 [ "$RUN_SYSTEM_INFO" = true ] && \
     run_test "Collecte d'infos système" \
-    "$SCRIPT_DIR/gather_system_info.sh -o $MASTER_RESULTS_DIR" false 5
+    "$SCRIPT_DIR/gather_system_info.sh $VFLAG -o $MASTER_RESULTS_DIR" false 5
 
 [ "$RUN_INTER_VLAN" = true ] && \
     run_test "Tests inter-VLAN" \
-    "$SCRIPT_DIR/inter_vlan_test.sh -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR" false "$((DURATION * 3 + 25))"
+    "$SCRIPT_DIR/inter_vlan_test.sh $VFLAG -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR" false "$((DURATION * 3 + 25))"
 
 [ "$RUN_VPN" = true ] && [ -n "$VPN_INTERFACE" ] && \
     run_test "Tests VPN" \
-    "$SCRIPT_DIR/vpn_test.sh -t $VLAN_TARGET -s $DURATION -d $MASTER_RESULTS_DIR" false "$((DURATION * 3 + 55))"
+    "$SCRIPT_DIR/vpn_test.sh $VFLAG -t $VLAN_TARGET -s $DURATION -d $MASTER_RESULTS_DIR" false "$((DURATION * 3 + 55))"
 
 [ "$RUN_COMPARE_IFACES" = true ] && \
     run_test "Comparaison interfaces" \
-    "$SCRIPT_DIR/compare_interfaces.sh -o $MASTER_RESULTS_DIR" false 10
+    "$SCRIPT_DIR/compare_interfaces.sh $VFLAG -o $MASTER_RESULTS_DIR" false 10
 
 [ "$RUN_BANDWIDTH" = true ] && [ -n "$IPERF_SERVER" ] && \
     run_test "Tests de bande passante" \
-    "$SCRIPT_DIR/bandwidth_test.sh -t $IPERF_SERVER -d $DURATION -P 4 -o $MASTER_RESULTS_DIR" false "$((DURATION + 15))"
+    "$SCRIPT_DIR/bandwidth_test.sh $VFLAG -t $IPERF_SERVER -d $DURATION -P 4 -o $MASTER_RESULTS_DIR" false "$((DURATION + 15))"
 
 [ "$RUN_SCAN" = true ] && [ -n "$SCAN_NETWORK" ] && \
     run_test "Scan réseau" \
-    "$SCRIPT_DIR/scan_lan.sh -n $SCAN_NETWORK -o $MASTER_RESULTS_DIR" false 60
+    "$SCRIPT_DIR/scan_lan.sh $VFLAG -n $SCAN_NETWORK -o $MASTER_RESULTS_DIR" false 60
 
 [ "$RUN_FIREWALL" = true ] && \
     run_test "Tests firewall" \
-    "$SCRIPT_DIR/test_firewall.sh -o $MASTER_RESULTS_DIR" false 30
+    "$SCRIPT_DIR/test_firewall.sh $VFLAG -t $VLAN_TARGET -o $MASTER_RESULTS_DIR" false 30
 
 [ "$RUN_DIAGNOSE" = true ] && \
     run_test "Diagnostic de pertes" \
-    "$SCRIPT_DIR/diagnose_loss.sh -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR" false "$((DURATION * 2 + 30))"
+    "$SCRIPT_DIR/diagnose_loss.sh $VFLAG -t $VLAN_TARGET -d $DURATION -o $MASTER_RESULTS_DIR" false "$((DURATION * 2 + 30))"
+
+[ "$RUN_LOAD_SIM" = true ] && \
+    run_test "Simulation de charge" \
+    "$SCRIPT_DIR/simulate_load.sh $VFLAG -t $VLAN_TARGET -T $DURATION -o $MASTER_RESULTS_DIR" false "$((DURATION + 10))"
 
 END_TIME=$(date +%s)
 TOTAL_DURATION=$((END_TIME - START_TIME))

@@ -3,12 +3,9 @@
 
 set -euo pipefail
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-MAGENTA='\033[0;35m'
-NC='\033[0m'
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib_common.sh
+source "$SCRIPT_DIR/lib_common.sh"
 
 # Configuration par défaut
 TARGETS=("8.8.8.8" "1.1.1.1" "192.168.1.1")
@@ -36,6 +33,7 @@ Options:
   -j JITTER       Seuil de jitter en ms (défaut: 30)
   -d DURATION     Durée du monitoring en secondes (0 = infini, défaut: 0)
   -o DIR          Répertoire de sortie (défaut: results)
+  -v              Mode verbose (le suivi est déjà affiché ligne par ligne)
   -h              Afficher cette aide
 
 Exemples:
@@ -47,7 +45,7 @@ EOF
 }
 
 # Parse arguments
-while getopts "t:i:w:c:j:d:o:h" opt; do
+while getopts "t:i:w:c:j:d:o:vh" opt; do
     case $opt in
         t) IFS=',' read -ra TARGETS <<< "$OPTARG" ;;
         i) INTERVAL="$OPTARG" ;;
@@ -56,6 +54,7 @@ while getopts "t:i:w:c:j:d:o:h" opt; do
         j) THRESHOLD_JITTER="$OPTARG" ;;
         d) DURATION="$OPTARG" ;;
         o) RESULTS_DIR="$OPTARG" ;;
+        v) VERBOSE=true ;;  # ce moniteur affiche déjà chaque ping en direct
         h) usage 0 ;;
         *) usage ;;
     esac
