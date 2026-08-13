@@ -73,7 +73,7 @@ fi
 # --- Étape 4 : iperf3 rapide ---
 if command -v iperf3 >/dev/null 2>&1; then
   run_task "iperf3 (10s)" 20 "$OUTDIR/iperf_test.txt" \
-    timeout 20 iperf3 -c "$TARGET" -t 10 || true
+    timeout 20 iperf3 -c "$TARGET" -t 10 $(iperf_verbose_opts) || true
 fi
 
 task_footer "$OUTDIR"

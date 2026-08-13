@@ -54,7 +54,7 @@ for IF in "${IFACES[@]}"; do
 
   if [[ -n "$LOCAL_IP" ]] && command -v iperf3 >/dev/null 2>&1; then
     run_task "iperf3 via $IF ($LOCAL_IP)" "$((IPERF_TIME + 10))" "$OUTDIR/$IF.txt" \
-      iperf3 -c "$TARGET" -B "$LOCAL_IP" -t "$IPERF_TIME" \
+      iperf3 -c "$TARGET" -B "$LOCAL_IP" -t "$IPERF_TIME" $(iperf_verbose_opts) \
       || warn "iperf3 a échoué pour $IF (voir $IF.txt)"
   else
     warn "$IF : pas d'IP liée ou iperf3 manquant — iperf3 ignoré"

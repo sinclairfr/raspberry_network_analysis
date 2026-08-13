@@ -47,7 +47,7 @@ echo ""
 if command -v iperf3 >/dev/null 2>&1; then
   printf '# iperf3 : %s flux pendant %ss\n' "$PARALLELS" "$TIME" > "$OUTDIR/iperf3.txt"
   run_task "Charge iperf3 ($PARALLELS flux, ${TIME}s)" "$((TIME + 5))" "$OUTDIR/iperf3.txt" \
-    iperf3 -c "$TARGET" -P "$PARALLELS" -t "$TIME" || true
+    iperf3 -c "$TARGET" -P "$PARALLELS" -t "$TIME" $(iperf_verbose_opts) || true
 else
   warn "iperf3 non installé — charge non générée"
   echo "iperf3 non installé" >> "$OUTDIR/iperf3.txt"

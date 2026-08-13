@@ -158,7 +158,7 @@ status=0
 if [ "$VERBOSE" = true ]; then
     # Sortie iperf3 en direct (intervalles par seconde) + JSON pour les métriques
     set +e
-    $IPERF_CMD 2>&1 | tee "${RESULTS_SUBDIR}/bandwidth_live.txt"
+    $IPERF_CMD --verbose -i 1 2>&1 | tee "${RESULTS_SUBDIR}/bandwidth_live.txt"
     live_status=${PIPESTATUS[0]}
     $IPERF_CMD --json > "$JSON_OUT" 2>&1
     status=$?
